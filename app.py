@@ -4,21 +4,18 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
 app.secret_key = "secret_key"  # change in production
-
 DATABASE = "notes.db"
 
 # ---------------- Database Helper ----------------
 def get_db_connection():
-    conn = sqlite3.connect("notes.db")
-    conn.row_factory = sqlite3.Row  # enables dict-like access
+    conn = sqlite3.connect(DATABASE)
+    conn.row_factory = sqlite3.Row
     return conn
 
 # ---------------- Home ----------------
 @app.route('/')
 def home():
-    if 'user_id' in session:
-        return redirect('/viewall')
-    return redirect('/login')
+    return redirect(url_for('viewall')) if 'user_id' in session else redirect(url_for('login'))
 
 # ---------------- Register ----------------
 @app.route('/register', methods=['GET', 'POST'])
@@ -29,29 +26,27 @@ def register():
         password = request.form['password']
 
         if not username or not email or not password:
-            flash("Please fill all fields.", "danger")
-            return redirect('/register')
-
-        hashed_pw = generate_password_hash(password)
+            flash("All fields are required.", "danger")
+            return redirect(url_for('register'))
 
         conn = get_db_connection()
         cur = conn.cursor()
 
-        cur.execute("SELECT id FROM users WHERE username = ?", (username,))
+        cur.execute("SELECT id FROM users WHERE username = ? OR email = ?", (username, email))
         if cur.fetchone():
             conn.close()
-            flash("Username already taken.", "danger")
-            return redirect('/register')
+            flash("Username or email already exists.", "danger")
+            return redirect(url_for('register'))
 
         cur.execute(
             "INSERT INTO users (username, email, password) VALUES (?, ?, ?)",
-            (username, email, hashed_pw)
+            (username, email, generate_password_hash(password))
         )
         conn.commit()
         conn.close()
 
-        flash("Registration successful! Please login.", "success")
-        return redirect('/login')
+        flash("Registration successful. Please login.", "success")
+        return redirect(url_for('login'))
 
     return render_template('register.html')
 
@@ -62,10 +57,6 @@ def login():
         username = request.form['username'].strip()
         password = request.form['password']
 
-        if not username or not password:
-            flash("Please enter username and password.", "danger")
-            return redirect('/login')
-
         conn = get_db_connection()
         cur = conn.cursor()
         cur.execute("SELECT * FROM users WHERE username = ?", (username,))
@@ -75,11 +66,10 @@ def login():
         if user and check_password_hash(user['password'], password):
             session['user_id'] = user['id']
             session['username'] = user['username']
-            flash(f"Welcome, {user['username']}!", "success")
-            return redirect('/viewall')
+            flash("Login successful.", "success")
+            return redirect(url_for('viewall'))
 
-        flash("Invalid username or password.", "danger")
-        return redirect('/login')
+        flash("Invalid credentials.", "danger")
 
     return render_template('login.html')
 
@@ -88,14 +78,13 @@ def login():
 def logout():
     session.clear()
     flash("Logged out successfully.", "info")
-    return redirect('/login')
+    return redirect(url_for('login'))
 
 # ---------------- Add Note ----------------
 @app.route('/addnote', methods=['GET', 'POST'])
 def addnote():
     if 'user_id' not in session:
-        flash("Please login first.", "warning")
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     if request.method == 'POST':
         title = request.form['title'].strip()
@@ -103,96 +92,62 @@ def addnote():
 
         if not title or not content:
             flash("Title and content cannot be empty.", "danger")
-            return redirect('/addnote')
+            return redirect(url_for('addnote'))
 
         conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute(
+        conn.execute(
             "INSERT INTO notes (title, content, user_id) VALUES (?, ?, ?)",
             (title, content, session['user_id'])
         )
         conn.commit()
         conn.close()
 
-        flash("Note added successfully.", "success")
-        return redirect('/viewall')
+        flash("Note added.", "success")
+        return redirect(url_for('viewall'))
 
     return render_template('addnote.html')
 
-# ---------------- View All Notes ----------------
+# ---------------- View Notes ----------------
 @app.route('/viewall')
 def viewall():
     if 'user_id' not in session:
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT id, title, content, created_at FROM notes WHERE user_id = ? ORDER BY created_at DESC",
+    notes = conn.execute(
+        "SELECT * FROM notes WHERE user_id = ? ORDER BY created_at DESC",
         (session['user_id'],)
-    )
-    notes = cur.fetchall()
+    ).fetchall()
     conn.close()
 
     return render_template('viewnotes.html', notes=notes)
-
-# ---------------- View Single Note ----------------
-@app.route('/viewnotes/<int:note_id>')
-def viewnotes(note_id):
-    if 'user_id' not in session:
-        return redirect('/login')
-
-    conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
-        "SELECT * FROM notes WHERE id = ? AND user_id = ?",
-        (note_id, session['user_id'])
-    )
-    note = cur.fetchone()
-    conn.close()
-
-    if not note:
-        flash("Access denied.", "danger")
-        return redirect('/viewall')
-
-    return render_template('singlenote.html', note=note)
 
 # ---------------- Update Note ----------------
 @app.route('/updatenote/<int:note_id>', methods=['GET', 'POST'])
 def updatenote(note_id):
     if 'user_id' not in session:
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
+    note = conn.execute(
         "SELECT * FROM notes WHERE id = ? AND user_id = ?",
         (note_id, session['user_id'])
-    )
-    note = cur.fetchone()
+    ).fetchone()
 
     if not note:
         conn.close()
-        flash("Unauthorized.", "danger")
-        return redirect('/viewall')
+        flash("Unauthorized access.", "danger")
+        return redirect(url_for('viewall'))
 
     if request.method == 'POST':
-        title = request.form['title'].strip()
-        content = request.form['content'].strip()
-
-        if not title or not content:
-            flash("Fields cannot be empty.", "danger")
-            return redirect(url_for('updatenote', note_id=note_id))
-
-        cur.execute(
+        conn.execute(
             "UPDATE notes SET title = ?, content = ? WHERE id = ? AND user_id = ?",
-            (title, content, note_id, session['user_id'])
+            (request.form['title'], request.form['content'], note_id, session['user_id'])
         )
         conn.commit()
         conn.close()
-
         flash("Note updated.", "success")
-        return redirect('/viewall')
+        return redirect(url_for('viewall'))
 
     conn.close()
     return render_template('updatenote.html', note=note)
@@ -201,11 +156,10 @@ def updatenote(note_id):
 @app.route('/deletenote/<int:note_id>', methods=['POST'])
 def deletenote(note_id):
     if 'user_id' not in session:
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute(
+    conn.execute(
         "DELETE FROM notes WHERE id = ? AND user_id = ?",
         (note_id, session['user_id'])
     )
@@ -213,24 +167,21 @@ def deletenote(note_id):
     conn.close()
 
     flash("Note deleted.", "info")
-    return redirect('/viewall')
+    return redirect(url_for('viewall'))
 
 # ---------------- Forgot Password ----------------
 @app.route('/forgot-password', methods=['GET', 'POST'])
 def forgot_password():
     if request.method == 'POST':
-        email = request.form['email'].strip()
+        email = request.form['email']
 
         conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT id FROM users WHERE email = ?", (email,))
-        user = cur.fetchone()
+        user = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
         conn.close()
 
         if user:
             session['reset_user_id'] = user['id']
-            flash("Email verified.", "success")
-            return redirect('/reset-password')
+            return redirect(url_for('reset_password'))
 
         flash("Email not found.", "danger")
 
@@ -240,23 +191,26 @@ def forgot_password():
 @app.route('/reset-password', methods=['GET', 'POST'])
 def reset_password():
     if 'reset_user_id' not in session:
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     if request.method == 'POST':
-        new_password = generate_password_hash(request.form['password'])
+        password = request.form['password']
+
+        if not password:
+            flash("Password cannot be empty.", "danger")
+            return redirect(url_for('reset_password'))
 
         conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute(
+        conn.execute(
             "UPDATE users SET password = ? WHERE id = ?",
-            (new_password, session['reset_user_id'])
+            (generate_password_hash(password), session['reset_user_id'])
         )
         conn.commit()
         conn.close()
 
         session.pop('reset_user_id')
         flash("Password reset successful.", "success")
-        return redirect('/login')
+        return redirect(url_for('login'))
 
     return render_template('reset_password.html')
 
