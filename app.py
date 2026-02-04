@@ -3,8 +3,9 @@ import sqlite3
 from werkzeug.security import generate_password_hash, check_password_hash
 
 app = Flask(__name__)
-app.secret_key = "secret_key"  # change in production
+app.secret_key = "secret_key"   # change in production
 DATABASE = "notes.db"
+
 
 # ---------------- Database Helper ----------------
 def get_db_connection():
@@ -12,10 +13,14 @@ def get_db_connection():
     conn.row_factory = sqlite3.Row
     return conn
 
+
 # ---------------- Home ----------------
 @app.route('/')
 def home():
-    return redirect(url_for('viewall')) if 'user_id' in session else redirect(url_for('login'))
+    if 'user_id' in session:
+        return redirect(url_for('viewall'))
+    return redirect(url_for('login'))
+
 
 # ---------------- Register ----------------
 @app.route('/register', methods=['GET', 'POST'])
@@ -32,10 +37,13 @@ def register():
         conn = get_db_connection()
         cur = conn.cursor()
 
-        cur.execute("SELECT id FROM users WHERE username = ? OR email = ?", (username, email))
+        cur.execute(
+            "SELECT id FROM users WHERE username = ? OR email = ?",
+            (username, email)
+        )
         if cur.fetchone():
             conn.close()
-            flash("Username or email already exists.", "danger")
+            flash("Username or Email already exists.", "danger")
             return redirect(url_for('register'))
 
         cur.execute(
@@ -50,6 +58,7 @@ def register():
 
     return render_template('register.html')
 
+
 # ---------------- Login ----------------
 @app.route('/login', methods=['GET', 'POST'])
 def login():
@@ -58,9 +67,10 @@ def login():
         password = request.form['password']
 
         conn = get_db_connection()
-        cur = conn.cursor()
-        cur.execute("SELECT * FROM users WHERE username = ?", (username,))
-        user = cur.fetchone()
+        user = conn.execute(
+            "SELECT * FROM users WHERE username = ?",
+            (username,)
+        ).fetchone()
         conn.close()
 
         if user and check_password_hash(user['password'], password):
@@ -69,9 +79,10 @@ def login():
             flash("Login successful.", "success")
             return redirect(url_for('viewall'))
 
-        flash("Invalid credentials.", "danger")
+        flash("Invalid username or password.", "danger")
 
     return render_template('login.html')
+
 
 # ---------------- Logout ----------------
 @app.route('/logout')
@@ -79,6 +90,7 @@ def logout():
     session.clear()
     flash("Logged out successfully.", "info")
     return redirect(url_for('login'))
+
 
 # ---------------- Add Note ----------------
 @app.route('/addnote', methods=['GET', 'POST'])
@@ -102,12 +114,13 @@ def addnote():
         conn.commit()
         conn.close()
 
-        flash("Note added.", "success")
+        flash("Note added successfully.", "success")
         return redirect(url_for('viewall'))
 
     return render_template('addnote.html')
 
-# ---------------- View Notes ----------------
+
+# ---------------- View All Notes ----------------
 @app.route('/viewall')
 def viewall():
     if 'user_id' not in session:
@@ -120,7 +133,28 @@ def viewall():
     ).fetchall()
     conn.close()
 
-    return render_template('viewnotes.html', notes=notes)
+    return render_template('viewall.html', notes=notes)
+
+
+# ---------------- View Single Note ----------------
+@app.route('/viewnotes/<int:note_id>')
+def viewnotes(note_id):
+    if 'user_id' not in session:
+        return redirect(url_for('login'))
+
+    conn = get_db_connection()
+    note = conn.execute(
+        "SELECT * FROM notes WHERE id = ? AND user_id = ?",
+        (note_id, session['user_id'])
+    ).fetchone()
+    conn.close()
+
+    if not note:
+        flash("Note not found or unauthorized.", "danger")
+        return redirect(url_for('viewall'))
+
+    return render_template('singlenote.html', note=note)
+
 
 # ---------------- Update Note ----------------
 @app.route('/updatenote/<int:note_id>', methods=['GET', 'POST'])
@@ -140,17 +174,22 @@ def updatenote(note_id):
         return redirect(url_for('viewall'))
 
     if request.method == 'POST':
+        title = request.form['title']
+        content = request.form['content']
+
         conn.execute(
             "UPDATE notes SET title = ?, content = ? WHERE id = ? AND user_id = ?",
-            (request.form['title'], request.form['content'], note_id, session['user_id'])
+            (title, content, note_id, session['user_id'])
         )
         conn.commit()
         conn.close()
-        flash("Note updated.", "success")
+
+        flash("Note updated successfully.", "success")
         return redirect(url_for('viewall'))
 
     conn.close()
     return render_template('updatenote.html', note=note)
+
 
 # ---------------- Delete Note ----------------
 @app.route('/deletenote/<int:note_id>', methods=['POST'])
@@ -169,14 +208,18 @@ def deletenote(note_id):
     flash("Note deleted.", "info")
     return redirect(url_for('viewall'))
 
+
 # ---------------- Forgot Password ----------------
 @app.route('/forgot-password', methods=['GET', 'POST'])
 def forgot_password():
     if request.method == 'POST':
-        email = request.form['email']
+        email = request.form['email'].strip()
 
         conn = get_db_connection()
-        user = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        user = conn.execute(
+            "SELECT id FROM users WHERE email = ?",
+            (email,)
+        ).fetchone()
         conn.close()
 
         if user:
@@ -186,6 +229,7 @@ def forgot_password():
         flash("Email not found.", "danger")
 
     return render_template('forgot_password.html')
+
 
 # ---------------- Reset Password ----------------
 @app.route('/reset-password', methods=['GET', 'POST'])
@@ -214,6 +258,7 @@ def reset_password():
 
     return render_template('reset_password.html')
 
-# ---------------- Run ----------------
+
+# ---------------- Run App ----------------
 if __name__ == '__main__':
     app.run(debug=True)
